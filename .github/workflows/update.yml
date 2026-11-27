@@ -66,7 +66,7 @@ jobs:
             throw new Error('desktop.json does not match the release.');
           }
           const winSha = digestOf(`Papilot-${version}-win-x64.exe`);
-          const currentRaw = fs.readFileSync(scoopPath, 'utf8');
+          const currentRaw = fs.readFileSync(scoopPath, 'utf8').replace(/\r\n/g, '\n');
           const current = JSON.parse(currentRaw);
           const cmp = (a, b) => {
             const pa = a.split('.').map(Number), pb = b.split('.').map(Number);
@@ -94,8 +94,8 @@ jobs:
         shell: pwsh
         run: |
           if (-not (Get-Command scoop -ErrorAction SilentlyContinue)) {
-            Invoke-RestMethod -Uri https://get.scoop.sh -OutFile install.ps1
-            .\install.ps1 -RunAsAdmin
+            Invoke-RestMethod -Uri https://get.scoop.sh -OutFile "$env:RUNNER_TEMP\install.ps1"
+            & "$env:RUNNER_TEMP\install.ps1" -RunAsAdmin
           }
           scoop install 7zip
           scoop install .\bucket\papilot.json
@@ -114,5 +114,7 @@ jobs:
           git config user.name "papilot-release-bot"
           git config user.email "bot@papilot.ai"
           git add bucket/papilot.json
-          git commit -m "Update papilot to ${{ steps.update.outputs.version }}"
-          git push origin HEAD:main
+          if ! git diff --cached --quiet; then
+            git commit -m "Update papilot to ${{ steps.update.outputs.version }}"
+            git push origin HEAD:main
+          fi
