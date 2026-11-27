@@ -1,0 +1,118 @@
+name: Sync Papilot Scoop manifest
+
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Stable release tag (e.g. v0.14.1). Leave empty for latest.
+        type: string
+        required: false
+  repository_dispatch:
+    types: [papilot-release]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-scoop-bucket
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Update manifest from stable Papilot release
+        id: update
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag || github.event.client_payload.tag }}
+        run: |
+          tag="$INPUT_TAG"
+          if [[ -z "$tag" ]]; then
+            tag="$(gh api repos/PapilotAI/papilot/releases/latest --jq .tag_name)"
+          fi
+          [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          gh release view "$tag" --repo PapilotAI/papilot \
+            --json tagName,isDraft,isPrerelease,publishedAt,assets > "$RUNNER_TEMP/release.json"
+          gh release download "$tag" --repo PapilotAI/papilot \
+            --pattern desktop.json --dir "$RUNNER_TEMP"
+          node - "$tag" "$RUNNER_TEMP/release.json" "$RUNNER_TEMP/desktop.json" bucket/papilot.json <<'NODE'
+          import fs from 'node:fs';
+          import { createHash } from 'node:crypto';
+
+          const [tag, releasePath, manifestPath, scoopPath] = process.argv.slice(2);
+          const version = tag.slice(1);
+          const release = JSON.parse(fs.readFileSync(releasePath, 'utf8'));
+          const manifestBuf = fs.readFileSync(manifestPath);
+          if (release.tagName !== tag || release.isDraft !== false || release.isPrerelease !== false || !release.publishedAt) {
+            throw new Error(`Release ${tag} is not a published stable release.`);
+          }
+          const digestOf = (name) => {
+            const a = release.assets?.find((x) => x.name === name && x.state === 'uploaded');
+            if (!a || a.size <= 0 || !/^sha256:[a-f0-9]{64}$/.test(a.digest)) {
+              throw new Error(`Missing or incomplete asset ${name}.`);
+            }
+            return a.digest.slice('sha256:'.length);
+          };
+          if (createHash('sha256').update(manifestBuf).digest('hex') !== digestOf('desktop.json') ||
+              JSON.parse(manifestBuf.toString()).version !== version) {
+            throw new Error('desktop.json does not match the release.');
+          }
+          const winSha = digestOf(`Papilot-${version}-win-x64.exe`);
+          const currentRaw = fs.readFileSync(scoopPath, 'utf8');
+          const current = JSON.parse(currentRaw);
+          const cmp = (a, b) => {
+            const pa = a.split('.').map(Number), pb = b.split('.').map(Number);
+            for (let i = 0; i < 3; i++) if (pa[i] !== pb[i]) return pa[i] - pb[i];
+            return 0;
+          };
+          if (cmp(current.version, version) > 0) {
+            console.log(`Skipping ${version}: manifest already at newer version ${current.version}.`);
+            process.exit(0);
+          }
+          current.version = version;
+          current.architecture['64bit'].url = `https://github.com/PapilotAI/papilot/releases/download/v${version}/Papilot-${version}-win-x64.exe#/dl.7z`;
+          current.architecture['64bit'].hash = winSha;
+          const nextRaw = JSON.stringify(current, null, 4) + '\n';
+          if (nextRaw === currentRaw) {
+            console.log(`Scoop manifest already up to date at ${version}.`);
+            process.exit(0);
+          }
+          fs.writeFileSync(scoopPath, nextRaw);
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `changed=true\nversion=${version}\n`);
+          console.log(`Updated Scoop manifest to ${version}.`);
+          NODE
+      - name: Verify Scoop installation on Windows
+        if: steps.update.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command scoop -ErrorAction SilentlyContinue)) {
+            Invoke-RestMethod -Uri https://get.scoop.sh -OutFile install.ps1
+            .\install.ps1 -RunAsAdmin
+          }
+          scoop install 7zip
+          scoop install .\bucket\papilot.json
+          $appDir = scoop prefix papilot
+          if (-not (Test-Path (Join-Path $appDir 'Papilot.exe'))) {
+            throw "Papilot.exe not found in $appDir"
+          }
+          if (-not (Test-Path (Join-Path $appDir 'resources\app.asar'))) {
+            throw "resources\app.asar not found in $appDir"
+          }
+          scoop uninstall papilot
+      - name: Commit and push updated manifest
+        if: steps.update.outputs.changed == 'true'
+        shell: bash
+        run: |
+          git config user.name "papilot-release-bot"
+          git config user.email "bot@papilot.ai"
+          git add bucket/papilot.json
+          git commit -m "Update papilot to ${{ steps.update.outputs.version }}"
+          git push origin HEAD:main
