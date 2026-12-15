@@ -1,12 +1,12 @@
 {
-    "version": "0.17.1",
+    "version": "0.17.2",
     "description": "AI LaTeX editor for annotating PDFs and reviewing typeset diffs",
     "homepage": "https://papilot.ai",
     "license": "MIT",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/PapilotAI/papilot/releases/download/v0.17.1/Papilot-0.17.1-win-x64.exe#/dl.7z",
-            "hash": "2d865e7b099402349d3c983a4a8995af69153589e77f51ae1fa8d674451654aa",
+            "url": "https://github.com/PapilotAI/papilot/releases/download/v0.17.2/Papilot-0.17.2-win-x64.exe#/dl.7z",
+            "hash": "1ad8a4770cfcd6c2bca00782803d1d7f2ea8a0fe9da9caf8befb7d38d6a582f2",
             "pre_install": [
                 "Expand-7zipArchive \"$dir\\`$PLUGINSDIR\\app-64.7z\" \"$dir\"",
                 "Remove-Item \"$dir\\`$*\", \"$dir\\Uninstall*\" -Force -Recurse"
